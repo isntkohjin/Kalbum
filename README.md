@@ -1,2 +1,2 @@
-# K-Album
+# Kalbum
 A minimalist Android app for preserving personal memories.
