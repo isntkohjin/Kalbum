@@ -1,5 +1,5 @@
 
-name: Build K-Album APK
+name: Build Kalbum APK
 
 on:
   push:
@@ -32,4 +32,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Kalbum-APK
-          path: app/build/outputs/apk/debug/Kalbum.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
