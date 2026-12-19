@@ -26,54 +26,46 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.io.File
 
-private val Accent = Color(0xFFB79AD9)
+private val AlbumAccent = Color(0xFFC7A7F2)
+private val AlbumBackground = Color(0xFF0D0C10)
+private val AlbumSurface = Color(0xFF19171E)
+private val AlbumSurface2 = Color(0xFF24212B)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val repository = AlbumRepository(this)
-        val initialAlbums = repository.loadAlbums()
 
         setContent {
             val albums = remember {
-                mutableStateListOf<Album>().apply { addAll(initialAlbums) }
+                mutableStateListOf<Album>().apply { addAll(repository.loadAlbums()) }
             }
-
-            var darkMode by remember { mutableStateOf(true) }
             var selectedAlbumId by remember { mutableStateOf<String?>(null) }
-            var showAlbumDialog by remember { mutableStateOf(false) }
-            var showSectionDialog by remember { mutableStateOf(false) }
-            var albumNameDraft by remember { mutableStateOf("") }
-            var sectionNameDraft by remember { mutableStateOf("") }
-            var pendingMediaSectionId by remember { mutableStateOf<String?>(null) }
             var revision by remember { mutableIntStateOf(0) }
+            var showAlbumDialog by remember { mutableStateOf(false) }
+            var albumNameDraft by remember { mutableStateOf("") }
+            var showSectionDialog by remember { mutableStateOf(false) }
+            var sectionNameDraft by remember { mutableStateOf("") }
+            var pendingSectionId by remember { mutableStateOf<String?>(null) }
 
             val album = albums.find { it.id == selectedAlbumId }
-
             fun save() {
                 repository.saveAlbums(albums)
                 revision++
             }
-
-            fun notifyUser(message: String) {
+            fun toast(message: String) {
                 Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
             }
 
             val coverPicker = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument()
             ) { uri: Uri? ->
-                val targetAlbum = albums.find { it.id == selectedAlbumId }
-                if (uri != null && targetAlbum != null) {
-                    try {
-                        targetAlbum.coverPath = repository.importMedia(uri, targetAlbum.id)
-                        save()
-                        notifyUser("Đã cập nhật ảnh bìa.")
-                    } catch (e: Exception) {
-                        notifyUser("Không thể lưu ảnh bìa: ${e.message}")
-                    }
+                val target = albums.find { it.id == selectedAlbumId }
+                if (uri != null && target != null) {
+                    runCatching { repository.importMedia(uri, target.id) }
+                        .onSuccess { path -> target.coverPath = path; save(); toast("Đã cập nhật ảnh bìa") }
+                        .onFailure { toast("Không thể chọn ảnh: ${it.message}") }
                 }
             }
 
@@ -81,22 +73,18 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris ->
                 val targetAlbum = albums.find { it.id == selectedAlbumId }
-                val targetSection = targetAlbum?.sections?.find {
-                    it.id == pendingMediaSectionId
-                }
-
-                if (uris.isNotEmpty() && targetAlbum != null && targetSection != null) {
-                    var count = 0
+                val targetSection = targetAlbum?.sections?.find { it.id == pendingSectionId }
+                if (targetAlbum != null && targetSection != null) {
+                    var added = 0
                     uris.forEach { uri ->
-                        try {
-                            val mime = contentResolver.getType(uri) ?: ""
+                        runCatching {
+                            val mime = contentResolver.getType(uri).orEmpty()
                             val type = when {
                                 mime.startsWith("image/") -> "Ảnh"
                                 mime.startsWith("video/") -> "Video"
                                 mime.startsWith("audio/") -> "Âm thanh"
                                 else -> null
                             }
-
                             if (type != null) {
                                 val path = repository.importMedia(uri, targetAlbum.id)
                                 targetSection.media.add(
@@ -106,139 +94,92 @@ class MainActivity : ComponentActivity() {
                                         type = type
                                     )
                                 )
-                                count++
+                                added++
                             }
-                        } catch (_: Exception) {
-                            // Bỏ qua tệp không thể đọc.
                         }
                     }
                     save()
-                    notifyUser("Đã thêm $count tệp.")
+                    if (added > 0) toast("Đã thêm $added nội dung")
                 }
             }
 
             val backupPicker = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("application/zip")
             ) { uri ->
-                if (uri != null) {
-                    try {
-                        repository.backup(uri, albums)
-                        notifyUser("Đã sao lưu album.")
-                    } catch (e: Exception) {
-                        notifyUser("Sao lưu thất bại: ${e.message}")
-                    }
-                }
+                if (uri != null) runCatching { repository.backup(uri, albums) }
+                    .onSuccess { toast("Đã sao lưu album") }
+                    .onFailure { toast("Sao lưu thất bại: ${it.message}") }
             }
-
             val restorePicker = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument()
             ) { uri ->
-                if (uri != null) {
-                    try {
-                        val restored = repository.restore(uri)
+                if (uri != null) runCatching { repository.restore(uri) }
+                    .onSuccess { restored ->
                         albums.clear()
                         albums.addAll(restored)
                         selectedAlbumId = null
                         save()
-                        notifyUser("Đã khôi phục album.")
-                    } catch (e: Exception) {
-                        notifyUser("Khôi phục thất bại: ${e.message}")
+                        toast("Đã khôi phục album")
                     }
-                }
+                    .onFailure { toast("Khôi phục thất bại: ${it.message}") }
             }
 
-            BackHandler(selectedAlbumId != null) {
-                selectedAlbumId = null
-            }
+            BackHandler(selectedAlbumId != null) { selectedAlbumId = null }
 
-            val background = if (darkMode) Color(0xFF080808) else Color(0xFFF7F6F4)
-            val foreground = if (darkMode) Color(0xFFF4F1F6) else Color(0xFF19171B)
-            val surface = if (darkMode) Color(0xFF171519) else Color.White
-            val muted = foreground.copy(alpha = 0.58f)
-            val line = foreground.copy(alpha = 0.24f)
+            // Read revision so edits to mutable model objects trigger recomposition.
+            val currentRevision = revision
+            if (currentRevision == Int.MIN_VALUE) Spacer(Modifier.size(0.dp))
 
             MaterialTheme(
-                colorScheme = if (darkMode) {
-                    darkColorScheme(
-                        background = background,
-                        surface = surface,
-                        primary = Accent,
-                        onBackground = foreground,
-                        onSurface = foreground
-                    )
-                } else {
-                    lightColorScheme(
-                        background = background,
-                        surface = surface,
-                        primary = Color(0xFF765A98),
-                        onBackground = foreground,
-                        onSurface = foreground
-                    )
-                }
+                colorScheme = darkColorScheme(
+                    primary = AlbumAccent,
+                    onPrimary = Color(0xFF21172B),
+                    background = AlbumBackground,
+                    onBackground = Color(0xFFF6F2FA),
+                    surface = AlbumSurface,
+                    onSurface = Color(0xFFF6F2FA),
+                    surfaceVariant = AlbumSurface2,
+                    onSurfaceVariant = Color(0xFFB9B1C2),
+                    outline = Color(0xFF403A49)
+                )
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = background
-                ) {
-                    // Reading revision here makes changes to mutable Album fields recompose.
-                    val refreshToken = revision
-                    if (refreshToken < 0) Spacer(Modifier.size(0.dp))
-
+                Surface(Modifier.fillMaxSize(), color = AlbumBackground) {
                     if (album == null) {
-                        AlbumListPage(
+                        AlbumHome(
                             albums = albums,
                             repository = repository,
-                            foreground = foreground,
-                            muted = muted,
-                            surface = surface,
-                            darkMode = darkMode,
-                            onToggleTheme = { darkMode = !darkMode },
-                            onCreateAlbum = {
+                            onOpen = { selectedAlbumId = it },
+                            onCreate = {
                                 albumNameDraft = ""
                                 showAlbumDialog = true
                             },
-                            onOpenAlbum = { selectedAlbumId = it },
-                            onDeleteAlbum = { item ->
+                            onDelete = { item ->
                                 item.sections.forEach { section ->
-                                    section.media.forEach { media ->
-                                        repository.mediaFile(media.path).delete()
-                                    }
+                                    section.media.forEach { repository.mediaFile(it.path).delete() }
                                 }
-                                if (item.coverPath.isNotBlank()) {
-                                    repository.mediaFile(item.coverPath).delete()
-                                }
+                                if (item.coverPath.isNotBlank()) repository.mediaFile(item.coverPath).delete()
                                 albums.remove(item)
                                 save()
                             },
                             onBackup = { backupPicker.launch("K-Album-Backup.zip") },
                             onRestore = {
-                                restorePicker.launch(
-                                    arrayOf("application/zip", "application/octet-stream")
-                                )
+                                restorePicker.launch(arrayOf("application/zip", "application/octet-stream"))
                             }
                         )
                     } else {
-                        AlbumJournalPage(
+                        AlbumJournal(
                             album = album,
                             repository = repository,
-                            foreground = foreground,
-                            muted = muted,
-                            surface = surface,
-                            line = line,
-                            darkMode = darkMode,
+                            onSave = ::save,
                             onBack = { selectedAlbumId = null },
-                            onToggleTheme = { darkMode = !darkMode },
-                            onSave = { save() },
-                            onChooseCover = { coverPicker.launch(arrayOf("image/*")) },
+                            onPickCover = { coverPicker.launch(arrayOf("image/*")) },
                             onAddSection = {
                                 sectionNameDraft = ""
                                 showSectionDialog = true
                             },
                             onAddMedia = { sectionId ->
-                                pendingMediaSectionId = sectionId
-                                mediaPicker.launch(
-                                    arrayOf("image/*", "video/*", "audio/*")
-                                )
+                                pendingSectionId = sectionId
+                                mediaPicker.launch(arrayOf("image/*", "video/*", "audio/*"))
                             },
                             onDeleteSection = { section ->
                                 section.media.forEach { repository.mediaFile(it.path).delete() }
@@ -256,36 +197,31 @@ class MainActivity : ComponentActivity() {
             }
 
             if (showAlbumDialog) {
-                NameDialog(
-                    title = "Tạo album mới",
-                    label = "Tên album",
+                SimpleNameDialog(
+                    title = "Tạo album",
+                    hint = "Tên album",
                     value = albumNameDraft,
                     onValueChange = { albumNameDraft = it },
-                    confirmText = "Tạo",
                     onDismiss = { showAlbumDialog = false },
                     onConfirm = {
-                        val name = albumNameDraft.trim()
-                        if (name.isNotEmpty()) {
-                            albums.add(Album(name = name))
+                        albumNameDraft.trim().takeIf { it.isNotEmpty() }?.let {
+                            albums.add(Album(name = it))
                             save()
                             showAlbumDialog = false
                         }
                     }
                 )
             }
-
             if (showSectionDialog && album != null) {
-                NameDialog(
+                SimpleNameDialog(
                     title = "Thêm mốc thời gian",
-                    label = "Tên mốc",
+                    hint = "Tên mốc",
                     value = sectionNameDraft,
                     onValueChange = { sectionNameDraft = it },
-                    confirmText = "Thêm mốc",
                     onDismiss = { showSectionDialog = false },
                     onConfirm = {
-                        val name = sectionNameDraft.trim()
-                        if (name.isNotEmpty()) {
-                            album.sections.add(TimeSection(title = name))
+                        sectionNameDraft.trim().takeIf { it.isNotEmpty() }?.let {
+                            album.sections.add(TimeSection(title = it))
                             save()
                             showSectionDialog = false
                         }
@@ -297,474 +233,311 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AlbumListPage(
+private fun AlbumHome(
     albums: List<Album>,
     repository: AlbumRepository,
-    foreground: Color,
-    muted: Color,
-    surface: Color,
-    darkMode: Boolean,
-    onToggleTheme: () -> Unit,
-    onCreateAlbum: () -> Unit,
-    onOpenAlbum: (String) -> Unit,
-    onDeleteAlbum: (Album) -> Unit,
+    onOpen: (String) -> Unit,
+    onCreate: () -> Unit,
+    onDelete: (Album) -> Unit,
     onBackup: () -> Unit,
     onRestore: () -> Unit
 ) {
+    var editMode by remember { mutableStateOf(false) }
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 18.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text(
-                    "K-Album",
-                    color = foreground,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text("Your memories, your story.", color = muted)
+                Text("K-ALBUM", style = MaterialTheme.typography.labelLarge, color = AlbumAccent, fontWeight = FontWeight.Bold)
+                Text("Khoảnh khắc của bạn", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Text("Một nơi nhỏ để giữ những điều lớn lao.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = onToggleTheme) {
-                Text(if (darkMode) "☀ Light" else "☾ AMOLED")
-            }
+            EditModeButton(editMode) { editMode = !editMode }
         }
 
-        Spacer(Modifier.height(28.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("BỘ SƯU TẬP", color = muted, style = MaterialTheme.typography.labelLarge)
-            TextButton(onClick = onCreateAlbum) { Text("+ Album mới") }
+        if (editMode) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+                FilledTonalButton(onClick = onCreate) { Text("＋ Tạo album") }
+                OutlinedButton(onClick = onBackup) { Text("Sao lưu") }
+                OutlinedButton(onClick = onRestore) { Text("Khôi phục") }
+            }
+        } else {
+            Text("BỘ SƯU TẬP  ·  ${albums.size} ALBUM", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(bottom = 12.dp))
         }
 
-        Spacer(Modifier.height(8.dp))
         if (albums.isEmpty()) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .border(1.dp, muted.copy(alpha = 0.35f), RoundedCornerShape(4.dp)),
+                Modifier.fillMaxWidth().height(260.dp).border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Chưa có album.\nHãy tạo album đầu tiên.", color = muted)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("✧", color = AlbumAccent, style = MaterialTheme.typography.displayMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Chưa có album nào", fontWeight = FontWeight.SemiBold)
+                    Text("Bắt đầu lưu giữ câu chuyện của bạn.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!editMode) Text("Chạm biểu tượng chỉnh sửa để tạo album", color = AlbumAccent, style = MaterialTheme.typography.bodySmall)
+                }
             }
         } else {
             albums.forEach { item ->
                 Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    shape = RoundedCornerShape(5.dp),
-                    colors = CardDefaults.cardColors(containerColor = surface)
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).clickable { onOpen(item.id) },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = AlbumSurface)
                 ) {
-                    Column(Modifier.padding(14.dp)) {
-                        LocalImage(
+                    Column(Modifier.padding(10.dp)) {
+                        LocalAlbumImage(
                             repository.mediaFile(item.coverPath).absolutePath,
-                            Modifier
-                                .fillMaxWidth()
-                                .height(170.dp)
+                            Modifier.fillMaxWidth().height(190.dp),
+                            RoundedCornerShape(15.dp)
                         )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            item.name,
-                            color = foreground,
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text("${item.sections.size} mốc thời gian", color = muted)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+                            Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 12.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TextButton(onClick = { onDeleteAlbum(item) }) {
-                                Text("Xóa")
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                                Text("${item.sections.size} mốc kỷ niệm", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
-                            Button(onClick = { onOpenAlbum(item.id) }) {
-                                Text("Mở album")
+                            if (editMode) {
+                                TextButton(onClick = { onDelete(item) }) {
+                                    Text("Xóa", color = MaterialTheme.colorScheme.error)
+                                }
+                            } else {
+                                Text("↗", color = AlbumAccent, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 8.dp))
                             }
                         }
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(color = muted.copy(alpha = 0.25f))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onBackup) { Text("Sao lưu") }
-            OutlinedButton(onClick = onRestore) { Text("Khôi phục") }
-        }
+        Spacer(Modifier.height(28.dp))
     }
 }
 
 @Composable
-private fun AlbumJournalPage(
+private fun AlbumJournal(
     album: Album,
     repository: AlbumRepository,
-    foreground: Color,
-    muted: Color,
-    surface: Color,
-    line: Color,
-    darkMode: Boolean,
-    onBack: () -> Unit,
-    onToggleTheme: () -> Unit,
     onSave: () -> Unit,
-    onChooseCover: () -> Unit,
+    onBack: () -> Unit,
+    onPickCover: () -> Unit,
     onAddSection: () -> Unit,
     onAddMedia: (String) -> Unit,
     onDeleteSection: (TimeSection) -> Unit,
     onDeleteMedia: (TimeSection, MediaItem) -> Unit
 ) {
-    var editingName by remember(album.id) { mutableStateOf(false) }
+    var editMode by remember(album.id) { mutableStateOf(false) }
     var nameDraft by remember(album.id) { mutableStateOf(album.name) }
-    var editingJournal by remember(album.id) { mutableStateOf(false) }
     var journalDraft by remember(album.id) { mutableStateOf(album.journal) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp)
-    ) {
+    fun toggleEdit() {
+        if (editMode) {
+            album.name = nameDraft.trim().ifBlank { album.name }
+            album.journal = journalDraft
+            onSave()
+            editMode = false
+        } else {
+            nameDraft = album.name
+            journalDraft = album.journal
+            editMode = true
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBack) { Text("← Album") }
-            TextButton(onClick = onToggleTheme) {
-                Text(if (darkMode) "☀ Light" else "☾ AMOLED")
-            }
+            TextButton(onClick = onBack) { Text("‹  Album") }
+            Spacer(Modifier.weight(1f))
+            Text("ALBUM JOURNAL", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.width(10.dp))
+            EditModeButton(editMode, ::toggleEdit)
         }
 
-        Spacer(Modifier.height(12.dp))
-        if (editingName) {
-            OutlinedTextField(
-                value = nameDraft,
-                onValueChange = { nameDraft = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Tên album") },
-                singleLine = true
-            )
-            EditActions(
-                onSave = {
-                    val value = nameDraft.trim()
-                    if (value.isNotEmpty()) {
-                        album.name = value
-                        onSave()
-                        editingName = false
-                    }
-                },
-                onCancel = {
-                    nameDraft = album.name
-                    editingName = false
-                }
-            )
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    album.name,
-                    modifier = Modifier.weight(1f),
-                    color = foreground,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Medium
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
+        ) {
+            Spacer(Modifier.height(10.dp))
+            if (editMode) {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Tên album") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp)
                 )
-                TextButton(onClick = {
-                    nameDraft = album.name
-                    editingName = true
-                }) { Text("Sửa") }
+            } else {
+                Text(album.name, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             }
-        }
+            Text("A COLLECTION OF MEMORIES", color = AlbumAccent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
 
-        Spacer(Modifier.height(14.dp))
-        Text("ẢNH BÌA", color = muted, style = MaterialTheme.typography.labelMedium)
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(218.dp)
-                .border(1.dp, line, RoundedCornerShape(2.dp))
-        ) {
-            LocalImage(
-                repository.mediaFile(album.coverPath).absolutePath,
-                Modifier.fillMaxSize()
-            )
-            TextButton(
-                onClick = onChooseCover,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .background(
-                        if (darkMode) Color.Black.copy(alpha = 0.72f)
-                        else Color.White.copy(alpha = 0.9f),
-                        RoundedCornerShape(3.dp)
-                    )
-            ) {
-                Text("Đổi ảnh bìa")
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
-        HorizontalDivider(color = line)
-        Spacer(Modifier.height(16.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Nhật ký", color = foreground, style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = {
-                journalDraft = album.journal
-                editingJournal = !editingJournal
-            }) { Text(if (editingJournal) "Đóng" else "Chỉnh sửa") }
-        }
-
-        if (editingJournal) {
-            OutlinedTextField(
-                value = journalDraft,
-                onValueChange = { journalDraft = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Viết lại câu chuyện của album...") },
-                minLines = 4
-            )
-            EditActions(
-                onSave = {
-                    album.journal = journalDraft
-                    onSave()
-                    editingJournal = false
-                },
-                onCancel = { editingJournal = false }
-            )
-        } else {
-            Text(
-                album.journal.ifBlank { "Chưa có nội dung nhật ký." },
-                color = if (album.journal.isBlank()) muted else foreground,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-        }
-
-        Spacer(Modifier.height(22.dp))
-        HorizontalDivider(color = line)
-        Spacer(Modifier.height(16.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("DÒNG THỜI GIAN", color = muted, style = MaterialTheme.typography.labelLarge)
-            TextButton(onClick = onAddSection) { Text("+ Thêm mốc") }
-        }
-
-        if (album.sections.isEmpty()) {
-            Text(
-                "Chưa có mốc thời gian. Hãy thêm mốc đầu tiên.",
-                color = muted,
-                modifier = Modifier.padding(vertical = 20.dp)
-            )
-        } else {
-            album.sections.forEachIndexed { index, section ->
-                key(section.id) {
-                    TimeSectionBlock(
-                        index = index + 1,
-                        section = section,
-                        repository = repository,
-                        foreground = foreground,
-                        muted = muted,
-                        surface = surface,
-                        line = line,
-                        onSave = onSave,
-                        onAddMedia = { onAddMedia(section.id) },
-                        onDeleteSection = { onDeleteSection(section) },
-                        onDeleteMedia = { onDeleteMedia(section, it) }
-                    )
+            Box {
+                LocalAlbumImage(
+                    repository.mediaFile(album.coverPath).absolutePath,
+                    Modifier.fillMaxWidth().height(245.dp),
+                    RoundedCornerShape(20.dp)
+                )
+                if (editMode) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clickable(onClick = onPickCover),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Đổi ảnh bìa", color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
-        }
 
-        Spacer(Modifier.height(16.dp))
-        OutlinedButton(
-            onClick = onAddSection,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("+ Thêm mốc thời gian")
+            Spacer(Modifier.height(25.dp))
+            SectionEyebrow("NHẬT KÝ", "01")
+            Spacer(Modifier.height(10.dp))
+            if (editMode) {
+                OutlinedTextField(
+                    value = journalDraft,
+                    onValueChange = { journalDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Viết vài dòng về album này...") },
+                    minLines = 4,
+                    shape = RoundedCornerShape(16.dp)
+                )
+            } else {
+                Text(
+                    album.journal.ifBlank { "Những câu chuyện đẹp bắt đầu từ những khoảnh khắc rất nhỏ." },
+                    color = if (album.journal.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.bodyLarge,
+                    lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
+                )
+            }
+
+            Spacer(Modifier.height(28.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("TIMELINE", color = AlbumAccent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Text("Dòng thời gian", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                }
+                if (editMode) {
+                    FilledTonalButton(onClick = onAddSection, shape = RoundedCornerShape(12.dp)) { Text("＋ Thêm mốc") }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            if (album.sections.isEmpty()) {
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 10.dp).border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp)).padding(22.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Các mốc đáng nhớ sẽ xuất hiện ở đây.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                album.sections.forEachIndexed { index, section ->
+                    key(section.id) {
+                        TimelineSection(
+                            index = index + 1,
+                            section = section,
+                            repository = repository,
+                            editMode = editMode,
+                            onSave = onSave,
+                            onAddMedia = { onAddMedia(section.id) },
+                            onDeleteSection = { onDeleteSection(section) },
+                            onDeleteMedia = { onDeleteMedia(section, it) }
+                        )
+                    }
+                }
+            }
+            if (editMode) {
+                OutlinedButton(
+                    onClick = onAddSection,
+                    modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) { Text("＋  Thêm mốc thời gian") }
+            }
+            Spacer(Modifier.height(42.dp))
         }
-        Spacer(Modifier.height(36.dp))
     }
 }
 
 @Composable
-private fun TimeSectionBlock(
+private fun TimelineSection(
     index: Int,
     section: TimeSection,
     repository: AlbumRepository,
-    foreground: Color,
-    muted: Color,
-    surface: Color,
-    line: Color,
+    editMode: Boolean,
     onSave: () -> Unit,
     onAddMedia: () -> Unit,
     onDeleteSection: () -> Unit,
     onDeleteMedia: (MediaItem) -> Unit
 ) {
-    var editingTitle by remember(section.id) { mutableStateOf(false) }
     var titleDraft by remember(section.id) { mutableStateOf(section.title) }
-    var editingNote by remember(section.id) { mutableStateOf(false) }
     var noteDraft by remember(section.id) { mutableStateOf(section.journal) }
 
-    Column(Modifier.fillMaxWidth()) {
-        Spacer(Modifier.height(20.dp))
-        HorizontalDivider(color = line)
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "MỐC $index",
-                color = muted,
-                style = MaterialTheme.typography.labelLarge
-            )
-            Row {
-                TextButton(onClick = onDeleteSection) {
-                    Text("Xóa mốc", color = MaterialTheme.colorScheme.error)
-                }
+    Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(color = AlbumSurface2, shape = RoundedCornerShape(10.dp)) {
+                Text("${index.toString().padStart(2, '0')}", color = AlbumAccent, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), fontWeight = FontWeight.Bold)
             }
-        }
-
-        if (editingTitle) {
-            OutlinedTextField(
-                value = titleDraft,
-                onValueChange = { titleDraft = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Tên mốc") },
-                singleLine = true
-            )
-            EditActions(
-                onSave = {
-                    val value = titleDraft.trim()
-                    if (value.isNotEmpty()) {
-                        section.title = value
-                        onSave()
-                        editingTitle = false
-                    }
-                },
-                onCancel = {
-                    titleDraft = section.title
-                    editingTitle = false
-                }
-            )
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    section.title,
+            Spacer(Modifier.width(12.dp))
+            if (editMode) {
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = { titleDraft = it; section.title = it; onSave() },
                     modifier = Modifier.weight(1f),
-                    color = foreground,
-                    style = MaterialTheme.typography.titleLarge
+                    label = { Text("Tên mốc") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
                 )
-                TextButton(onClick = {
-                    titleDraft = section.title
-                    editingTitle = true
-                }) { Text("Sửa tên") }
+            } else {
+                Text(section.title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            }
+            if (editMode) {
+                IconTextAction("×", "Xóa mốc", onDeleteSection, danger = true)
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Note:", color = foreground, style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = {
-                noteDraft = section.journal
-                editingNote = !editingNote
-            }) { Text(if (editingNote) "Đóng" else "Chỉnh sửa") }
-        }
-
-        if (editingNote) {
+        Spacer(Modifier.height(12.dp))
+        if (editMode) {
             OutlinedTextField(
                 value = noteDraft,
-                onValueChange = { noteDraft = it },
+                onValueChange = { noteDraft = it; section.journal = it; onSave() },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Ghi chú cho mốc này...") },
-                minLines = 3
+                label = { Text("Ghi chú") },
+                placeholder = { Text("Ghi lại điều bạn muốn nhớ...") },
+                minLines = 2,
+                shape = RoundedCornerShape(14.dp)
             )
-            EditActions(
-                onSave = {
-                    section.journal = noteDraft
-                    onSave()
-                    editingNote = false
-                },
-                onCancel = { editingNote = false }
-            )
-        } else {
-            Text(
-                section.journal.ifBlank { "Chưa có ghi chú." },
-                color = if (section.journal.isBlank()) muted else foreground,
-                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp)
-            )
+        } else if (section.journal.isNotBlank()) {
+            Text(section.journal, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
 
-        if (section.media.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp)
-                    .border(1.dp, line, RoundedCornerShape(2.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Chưa có nội dung", color = muted)
-            }
-        } else {
+        if (section.media.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
             section.media.forEach { media ->
                 Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 9.dp),
-                    shape = RoundedCornerShape(3.dp),
-                    colors = CardDefaults.cardColors(containerColor = surface)
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = AlbumSurface)
                 ) {
                     Column(Modifier.padding(10.dp)) {
                         if (media.type == "Ảnh") {
-                            LocalImage(
-                                repository.mediaFile(media.path).absolutePath,
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(190.dp)
-                            )
+                            LocalAlbumImage(repository.mediaFile(media.path).absolutePath, Modifier.fillMaxWidth().height(210.dp), RoundedCornerShape(11.dp))
                         } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(76.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    if (media.type == "Video") "▶" else "♫",
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.headlineMedium
-                                )
+                            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (media.type == "Video") "▶" else "♫", color = AlbumAccent, style = MaterialTheme.typography.headlineMedium)
+                                Spacer(Modifier.width(14.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(media.type, color = foreground)
-                                    Text(media.name, color = muted, style = MaterialTheme.typography.bodySmall)
+                                    Text(media.type, fontWeight = FontWeight.SemiBold)
+                                    Text(media.name, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(onClick = { onDeleteMedia(media) }) {
+                        if (editMode) {
+                            TextButton(onClick = { onDeleteMedia(media) }, modifier = Modifier.align(Alignment.End)) {
                                 Text("Xóa nội dung", color = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -772,39 +545,55 @@ private fun TimeSectionBlock(
                 }
             }
         }
-
-        OutlinedButton(
-            onClick = onAddMedia,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp)
-        ) {
-            Text("+ Thêm ảnh / video / âm thanh")
+        if (editMode) {
+            OutlinedButton(onClick = onAddMedia, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
+                Text("＋  Thêm ảnh, video hoặc âm thanh")
+            }
         }
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
     }
 }
 
 @Composable
-private fun EditActions(
-    onSave: () -> Unit,
-    onCancel: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End
+private fun EditModeButton(editMode: Boolean, onClick: () -> Unit) {
+    FilledTonalIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(46.dp),
+        shape = RoundedCornerShape(15.dp),
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = if (editMode) AlbumAccent else AlbumSurface2,
+            contentColor = if (editMode) Color(0xFF21172B) else Color(0xFFF6F2FA)
+        )
     ) {
-        TextButton(onClick = onCancel) { Text("Hủy") }
-        Button(onClick = onSave) { Text("Lưu") }
+        Text(if (editMode) "✓" else "✎", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-private fun NameDialog(
+private fun IconTextAction(label: String, description: String, onClick: () -> Unit, danger: Boolean = false) {
+    TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 5.dp)) {
+        Text(label, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+@Composable
+private fun SectionEyebrow(title: String, number: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = AlbumAccent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(10.dp))
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        Spacer(Modifier.width(10.dp))
+        Text(number, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun SimpleNameDialog(
     title: String,
-    label: String,
+    hint: String,
     value: String,
     onValueChange: (String) -> Unit,
-    confirmText: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -812,50 +601,29 @@ private fun NameDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                label = { Text(label) },
-                singleLine = true
-            )
+            OutlinedTextField(value, onValueChange, label = { Text(hint) }, singleLine = true)
         },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text(confirmText) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Hủy") }
-        }
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Tạo") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } },
+        shape = RoundedCornerShape(22.dp)
     )
 }
 
 @Composable
-private fun LocalImage(
-    path: String,
-    modifier: Modifier = Modifier
-) {
+private fun LocalAlbumImage(path: String, modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(0.dp)) {
     val bitmap = remember(path) {
-        try {
-            if (path.isNotBlank()) BitmapFactory.decodeFile(path)?.asImageBitmap()
-            else null
-        } catch (_: Exception) {
-            null
-        }
+        runCatching {
+            if (path.isNotBlank()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
+        }.getOrNull()
     }
-
     if (bitmap != null) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = "Ảnh trong album",
-            modifier = modifier,
-            contentScale = ContentScale.Crop
-        )
+        Image(bitmap = bitmap, contentDescription = "Ảnh album", modifier = modifier, contentScale = ContentScale.Crop)
     } else {
         Box(
-            modifier = modifier
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+            modifier = modifier.background(AlbumSurface2, shape).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), shape),
             contentAlignment = Alignment.Center
         ) {
-            Text("♡", color = MaterialTheme.colorScheme.primary)
+            Text("✧", color = AlbumAccent, style = MaterialTheme.typography.displayMedium)
         }
     }
 }
