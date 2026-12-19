@@ -1,6 +1,9 @@
 package com.koujean.kalbum
 
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.widget.MediaController
+import android.widget.VideoView
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -19,18 +22,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private val AlbumAccent = Color(0xFFC7A7F2)
-private val AlbumBackground = Color(0xFF0D0C10)
-private val AlbumSurface = Color(0xFF19171E)
-private val AlbumSurface2 = Color(0xFF24212B)
+private val AlbumAccent = Color(0xFF8061A6)
+private val AlbumBackground = Color(0xFFF7F5F9)
+private val AlbumSurface = Color(0xFFFFFFFF)
+private val AlbumSurface2 = Color(0xFFEDE8F2)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -131,16 +136,16 @@ class MainActivity : ComponentActivity() {
             if (currentRevision == Int.MIN_VALUE) Spacer(Modifier.size(0.dp))
 
             MaterialTheme(
-                colorScheme = darkColorScheme(
+                colorScheme = lightColorScheme(
                     primary = AlbumAccent,
-                    onPrimary = Color(0xFF21172B),
+                    onPrimary = Color.White,
                     background = AlbumBackground,
-                    onBackground = Color(0xFFF6F2FA),
+                    onBackground = Color(0xFF211D26),
                     surface = AlbumSurface,
-                    onSurface = Color(0xFFF6F2FA),
+                    onSurface = Color(0xFF211D26),
                     surfaceVariant = AlbumSurface2,
-                    onSurfaceVariant = Color(0xFFB9B1C2),
-                    outline = Color(0xFF403A49)
+                    onSurfaceVariant = Color(0xFF77717E),
+                    outline = Color(0xFFD8D1DF)
                 )
             ) {
                 Surface(Modifier.fillMaxSize(), color = AlbumBackground) {
@@ -254,7 +259,6 @@ private fun AlbumHome(
             Column {
                 Text("K-ALBUM", style = MaterialTheme.typography.labelLarge, color = AlbumAccent, fontWeight = FontWeight.Bold)
                 Text("Khoảnh khắc của bạn", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text("Một nơi nhỏ để giữ những điều lớn lao.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             EditModeButton(editMode) { editMode = !editMode }
         }
@@ -348,7 +352,26 @@ private fun AlbumJournal(
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    val coverBitmap = remember(album.coverPath) {
+        runCatching {
+            if (album.coverPath.isNotBlank()) BitmapFactory.decodeFile(repository.mediaFile(album.coverPath).absolutePath)?.asImageBitmap() else null
+        }.getOrNull()
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (coverBitmap != null) {
+            Image(
+                bitmap = coverBitmap,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alpha = 0.48f
+            )
+            Box(Modifier.fillMaxSize().background(Color(0xB8F7F5F9)))
+        } else {
+            Box(Modifier.fillMaxSize().background(AlbumBackground))
+        }
+        Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -376,7 +399,6 @@ private fun AlbumJournal(
             } else {
                 Text(album.name, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             }
-            Text("A COLLECTION OF MEMORIES", color = AlbumAccent, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
 
             Box {
                 LocalAlbumImage(
@@ -416,14 +438,10 @@ private fun AlbumJournal(
                 )
             }
 
-            Spacer(Modifier.height(28.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("TIMELINE", color = AlbumAccent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    Text("Dòng thời gian", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                }
-                if (editMode) {
-                    FilledTonalButton(onClick = onAddSection, shape = RoundedCornerShape(12.dp)) { Text("＋ Thêm mốc") }
+            Spacer(Modifier.height(22.dp))
+            if (editMode) {
+                FilledTonalButton(onClick = onAddSection, shape = RoundedCornerShape(12.dp)) {
+                    Text("＋ Thêm mốc")
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -459,6 +477,7 @@ private fun AlbumJournal(
                 ) { Text("＋  Thêm mốc thời gian") }
             }
             Spacer(Modifier.height(42.dp))
+        }
         }
     }
 }
@@ -526,15 +545,18 @@ private fun TimelineSection(
                     Column(Modifier.padding(10.dp)) {
                         if (media.type == "Ảnh") {
                             LocalAlbumImage(repository.mediaFile(media.path).absolutePath, Modifier.fillMaxWidth().height(210.dp), RoundedCornerShape(11.dp))
+                        } else if (media.type == "Video") {
+                            VideoMediaPlayer(
+                                filePath = repository.mediaFile(media.path).absolutePath,
+                                title = media.name
+                            )
+                        } else if (media.type == "Âm thanh") {
+                            AudioMediaPlayer(
+                                filePath = repository.mediaFile(media.path).absolutePath,
+                                title = media.name
+                            )
                         } else {
-                            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (media.type == "Video") "▶" else "♫", color = AlbumAccent, style = MaterialTheme.typography.headlineMedium)
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(media.type, fontWeight = FontWeight.SemiBold)
-                                    Text(media.name, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
+                            Text(media.name, modifier = Modifier.padding(14.dp))
                         }
                         if (editMode) {
                             TextButton(onClick = { onDeleteMedia(media) }, modifier = Modifier.align(Alignment.End)) {
@@ -556,6 +578,125 @@ private fun TimelineSection(
 }
 
 @Composable
+private fun VideoMediaPlayer(filePath: String, title: String) {
+    val file = remember(filePath) { java.io.File(filePath) }
+    var videoView by remember(filePath) { mutableStateOf<VideoView?>(null) }
+    DisposableEffect(filePath) {
+        onDispose {
+            runCatching { videoView?.stopPlayback() }
+            videoView = null
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        AndroidView(
+            factory = { context ->
+                VideoView(context).apply {
+                    videoView = this
+                    setVideoPath(file.absolutePath)
+                    setMediaController(MediaController(context).also { it.setAnchorView(this) })
+                }
+            },
+            update = { view ->
+                if (view.tag != filePath) {
+                    view.tag = filePath
+                    view.setVideoPath(file.absolutePath)
+                    view.setMediaController(MediaController(view.context).also { it.setAnchorView(view) })
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(230.dp)
+        )
+        Text(title, modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun AudioMediaPlayer(filePath: String, title: String) {
+    var player by remember(filePath) { mutableStateOf<MediaPlayer?>(null) }
+    var prepared by remember(filePath) { mutableStateOf(false) }
+    var playing by remember(filePath) { mutableStateOf(false) }
+    var duration by remember(filePath) { mutableIntStateOf(0) }
+    var position by remember(filePath) { mutableIntStateOf(0) }
+
+    DisposableEffect(filePath) {
+        val mp = MediaPlayer()
+        player = mp
+        try {
+            mp.setDataSource(filePath)
+            mp.setOnPreparedListener {
+                duration = it.duration.coerceAtLeast(0)
+                prepared = true
+            }
+            mp.setOnCompletionListener {
+                playing = false
+                position = 0
+                runCatching { it.seekTo(0) }
+            }
+            mp.prepareAsync()
+        } catch (_: Exception) {
+            prepared = false
+        }
+        onDispose {
+            runCatching { mp.stop() }
+            mp.release()
+            player = null
+        }
+    }
+
+    LaunchedEffect(playing, prepared) {
+        while (playing && prepared) {
+            player?.let { position = runCatching { it.currentPosition }.getOrDefault(position) }
+            delay(450)
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(color = AlbumSurface2, shape = RoundedCornerShape(14.dp)) {
+                Text("♫", modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), color = AlbumAccent, style = MaterialTheme.typography.headlineSmall)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(if (prepared) "Âm thanh" else "Đang tải âm thanh…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            FilledTonalIconButton(
+                onClick = {
+                    val mp = player ?: return@FilledTonalIconButton
+                    if (prepared) {
+                        if (mp.isPlaying) {
+                            mp.pause()
+                            playing = false
+                        } else {
+                            mp.start()
+                            playing = true
+                        }
+                    }
+                },
+                enabled = prepared
+            ) {
+                Text(if (playing) "Ⅱ" else "▶")
+            }
+        }
+        Slider(
+            value = position.toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
+            onValueChange = { position = it.toInt() },
+            onValueChangeFinished = { if (prepared) player?.seekTo(position) },
+            valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+            enabled = prepared
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatAudioTime(position), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            Text(formatAudioTime(duration), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+private fun formatAudioTime(milliseconds: Int): String {
+    val seconds = (milliseconds / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(seconds / 60, seconds % 60)
+}
+
+@Composable
 private fun EditModeButton(editMode: Boolean, onClick: () -> Unit) {
     FilledTonalIconButton(
         onClick = onClick,
@@ -563,7 +704,7 @@ private fun EditModeButton(editMode: Boolean, onClick: () -> Unit) {
         shape = RoundedCornerShape(15.dp),
         colors = IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = if (editMode) AlbumAccent else AlbumSurface2,
-            contentColor = if (editMode) Color(0xFF21172B) else Color(0xFFF6F2FA)
+            contentColor = if (editMode) Color.White else Color(0xFF493D55)
         )
     ) {
         Text(if (editMode) "✓" else "✎", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
