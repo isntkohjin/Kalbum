@@ -3,72 +3,115 @@ package com.koujean.kalbum
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class AlbumRepository(context: Context) {
-
-    private val appContext = context.applicationContext
-
-    private val dataFolder = File(appContext.filesDir, "kalbum")
-    private val mediaFolder = File(dataFolder, "media")
-    private val databaseFile = File(dataFolder, "albums.json")
+    private val app = context.applicationContext
+    private val root = File(app.filesDir, "kalbum")
+    private val mediaFolder = File(root, "media")
+    private val database = File(root, "albums.json")
 
     init {
-        dataFolder.mkdirs()
+        root.mkdirs()
         mediaFolder.mkdirs()
     }
 
-    fun loadAlbums(): MutableList<Album> {
-        return try {
-            if (!databaseFile.exists()) {
-                mutableListOf()
-            } else {
-                AlbumJson.decode(databaseFile.readText())
-            }
-        } catch (e: Exception) {
-            mutableListOf()
-        }
+    fun loadAlbums(): MutableList<Album> = try {
+        if (database.exists()) AlbumJson.decode(database.readText())
+        else mutableListOf()
+    } catch (_: Exception) {
+        mutableListOf()
     }
 
     fun saveAlbums(albums: List<Album>) {
-        dataFolder.mkdirs()
-        databaseFile.writeText(AlbumJson.encode(albums))
+        root.mkdirs()
+        database.writeText(AlbumJson.encode(albums))
     }
 
     fun importMedia(uri: Uri, albumId: String): String {
-        val albumFolder = File(mediaFolder, albumId)
-        albumFolder.mkdirs()
+        val folder = File(mediaFolder, albumId).apply { mkdirs() }
 
-        val displayName = appContext.contentResolver
-            .query(uri, null, null, null, null)
+        val name = app.contentResolver.query(uri, null, null, null, null)
             ?.use { cursor ->
-                val index = cursor.getColumnIndex(
-                    android.provider.OpenableColumns.DISPLAY_NAME
-                )
-                if (index >= 0 && cursor.moveToFirst()) {
-                    cursor.getString(index)
-                } else null
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && cursor.moveToFirst()) cursor.getString(index)
+                else null
             } ?: "media_${System.currentTimeMillis()}"
 
-        val safeName = displayName
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val destination = File(folder, "${System.currentTimeMillis()}_$safeName")
 
-        val destination = File(
-            albumFolder,
-            "${System.currentTimeMillis()}_$safeName"
-        )
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Không thể đọc tệp đã chọn." }
+            destination.outputStream().use { output -> input.copyTo(output) }
+        }
 
-        appContext.contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "Cannot open selected file" }
-            destination.outputStream().use { output ->
-                input.copyTo(output)
+        return destination.relativeTo(root).path
+    }
+
+    fun mediaFile(path: String): File = File(root, path)
+
+    fun backup(uri: Uri, albums: List<Album>) {
+        saveAlbums(albums)
+
+        app.contentResolver.openOutputStream(uri).use { output ->
+            requireNotNull(output) { "Không thể tạo tệp sao lưu." }
+
+            ZipOutputStream(output).use { zip ->
+                root.walkTopDown()
+                    .filter { it.isFile }
+                    .forEach { file ->
+                        val entryName = file.relativeTo(root).invariantSeparatorsPath
+                        zip.putNextEntry(ZipEntry(entryName))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+            }
+        }
+    }
+
+    fun restore(uri: Uri): MutableList<Album> {
+        val temp = File(app.cacheDir, "kalbum_restore").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Không thể đọc tệp sao lưu." }
+
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val target = File(temp, entry.name).canonicalFile
+                    require(target.toPath().startsWith(temp.canonicalFile.toPath())) {
+                        "Tệp sao lưu không hợp lệ."
+                    }
+
+                    if (entry.isDirectory) {
+                        target.mkdirs()
+                    } else {
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { zip.copyTo(it) }
+                    }
+                    zip.closeEntry()
+                }
             }
         }
 
-        return destination.relativeTo(dataFolder).path
-    }
+        val restoredDatabase = File(temp, "albums.json")
+        require(restoredDatabase.exists()) { "Không tìm thấy dữ liệu album trong bản sao lưu." }
 
-    fun getMediaFile(relativePath: String): File {
-        return File(dataFolder, relativePath)
+        val restoredAlbums = AlbumJson.decode(restoredDatabase.readText())
+
+        root.deleteRecursively()
+        root.mkdirs()
+        temp.copyRecursively(root, overwrite = true)
+        temp.deleteRecursively()
+
+        return restoredAlbums
     }
 }
