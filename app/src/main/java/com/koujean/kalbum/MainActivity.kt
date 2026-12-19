@@ -45,7 +45,8 @@ class MainActivity : ComponentActivity() {
             var sectionName by remember { mutableStateOf("") }
             var pickerType by remember { mutableStateOf("image/*") }
             var revision by remember { mutableIntStateOf(0) }
-
+            val refreshKey = revision
+            
             val album = albums.find { it.id == selectedAlbumId }
             val section = album?.sections?.find { it.id == selectedSectionId }
 
