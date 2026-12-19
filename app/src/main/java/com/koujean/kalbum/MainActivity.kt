@@ -2,6 +2,7 @@ package com.koujean.kalbum
 
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
+import android.media.MediaMetadataRetriever
 import android.widget.MediaController
 import android.widget.VideoView
 import android.net.Uri
@@ -544,16 +545,19 @@ private fun TimelineSection(
                 ) {
                     Column(Modifier.padding(10.dp)) {
                         if (media.type == "Ảnh") {
-                            LocalAlbumImage(repository.mediaFile(media.path).absolutePath, Modifier.fillMaxWidth().height(210.dp), RoundedCornerShape(11.dp))
+                            LocalAlbumImage(
+                                repository.mediaFile(media.path).absolutePath,
+                                Modifier.fillMaxWidth().aspectRatio(mediaAspectRatio(repository.mediaFile(media.path).absolutePath, isVideo = false)),
+                                RoundedCornerShape(11.dp),
+                                contentScale = ContentScale.Fit
+                            )
                         } else if (media.type == "Video") {
                             VideoMediaPlayer(
-                                filePath = repository.mediaFile(media.path).absolutePath,
-                                title = media.name
+                                filePath = repository.mediaFile(media.path).absolutePath
                             )
                         } else if (media.type == "Âm thanh") {
                             AudioMediaPlayer(
-                                filePath = repository.mediaFile(media.path).absolutePath,
-                                title = media.name
+                                filePath = repository.mediaFile(media.path).absolutePath
                             )
                         } else {
                             Text(media.name, modifier = Modifier.padding(14.dp))
@@ -578,8 +582,9 @@ private fun TimelineSection(
 }
 
 @Composable
-private fun VideoMediaPlayer(filePath: String, title: String) {
+private fun VideoMediaPlayer(filePath: String) {
     val file = remember(filePath) { java.io.File(filePath) }
+    val aspectRatio = remember(filePath) { mediaAspectRatio(filePath, isVideo = true) }
     var videoView by remember(filePath) { mutableStateOf<VideoView?>(null) }
     DisposableEffect(filePath) {
         onDispose {
@@ -603,14 +608,13 @@ private fun VideoMediaPlayer(filePath: String, title: String) {
                     view.setMediaController(MediaController(view.context).also { it.setAnchorView(view) })
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(230.dp)
+            modifier = Modifier.fillMaxWidth().aspectRatio(aspectRatio)
         )
-        Text(title, modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun AudioMediaPlayer(filePath: String, title: String) {
+private fun AudioMediaPlayer(filePath: String) {
     var player by remember(filePath) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(filePath) { mutableStateOf(false) }
     var playing by remember(filePath) { mutableStateOf(false) }
@@ -656,8 +660,7 @@ private fun AudioMediaPlayer(filePath: String, title: String) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, maxLines = 1, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(if (prepared) "Âm thanh" else "Đang tải âm thanh…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(if (prepared) "Âm thanh" else "Đang tải âm thanh…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             }
             FilledTonalIconButton(
                 onClick = {
@@ -750,15 +753,47 @@ private fun SimpleNameDialog(
     )
 }
 
+/** Returns the source media aspect ratio (width / height), preserving landscape and portrait orientation. */
+private fun mediaAspectRatio(path: String, isVideo: Boolean): Float {
+    if (path.isBlank()) return 4f / 3f
+    return runCatching {
+        if (isVideo) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(path)
+                val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull()
+                val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull()
+                val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (width != null && height != null && width > 0f && height > 0f) {
+                    if (rotation == 90 || rotation == 270) height / width else width / height
+                } else 4f / 3f
+            } finally {
+                retriever.release()
+            }
+        } else {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, options)
+            if (options.outWidth > 0 && options.outHeight > 0) {
+                options.outWidth.toFloat() / options.outHeight.toFloat()
+            } else 4f / 3f
+        }
+    }.getOrDefault(4f / 3f).coerceIn(0.35f, 3.2f)
+}
+
 @Composable
-private fun LocalAlbumImage(path: String, modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(0.dp)) {
+private fun LocalAlbumImage(
+    path: String,
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(0.dp),
+    contentScale: ContentScale = ContentScale.Crop
+) {
     val bitmap = remember(path) {
         runCatching {
             if (path.isNotBlank()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
         }.getOrNull()
     }
     if (bitmap != null) {
-        Image(bitmap = bitmap, contentDescription = "Ảnh album", modifier = modifier, contentScale = ContentScale.Crop)
+        Image(bitmap = bitmap, contentDescription = "Ảnh album", modifier = modifier, contentScale = contentScale)
     } else {
         Box(
             modifier = modifier.background(AlbumSurface2, shape).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), shape),
