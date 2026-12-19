@@ -3,7 +3,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="K-Album"
+        android:label="Kalbum"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:icon="@mipmap/ic_launcher">
